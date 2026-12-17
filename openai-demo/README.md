@@ -5,8 +5,8 @@
 ## Текущая настройка: GigaChat для физического лица
 ```dotenv
 API_KEY=ваш_Authorization_key
-API_MODEL=GigaChat-Pro
-API_URL=https://gigachat.devices.sberbank.ru/api/v1/chat/completions
+API_MODEL=GigaChat-2-Pro
+API_URL=https://api.giga.chat/v1/chat/completions
 API_AUTH=oauth_basic
 API_AUTH_URL=https://ngw.devices.sberbank.ru:9443/api/v2/oauth
 API_SCOPE=GIGACHAT_API_PERS
