@@ -12,7 +12,7 @@ try{
     $id=$draft['campaign']['id'];
     $snapshot=static fn()=>['identity'=>hash('sha256','test.invalid|test|INBOX|1'),'last_uid'=>10];
     $send=function($config,$addresses,$subject,$body,$token)use(&$calls):array{
-        $calls++;check(count($addresses)===2&&str_contains($subject,'[ЗКП-'),'individual recipients retained and campaign marker attached');
+        $calls++;check(count($addresses)===2&&$subject==='Запрос двух приборов','individual recipients retained and subject has no internal marker');
         return ['deliveries'=>array_map(static fn($a)=>['address'=>$a,'status'=>'sent','message_id'=>'<'.hash('sha256',$a).'@test.invalid>'],$addresses),'repeated'=>false];
     };
     $r=procurementSend($c,$id,$suppliers,'Запрос двух приборов','Просим предложение на два прибора.',$snapshot,$send);
@@ -23,9 +23,16 @@ try{
     check(procurementMatch($headers,11,$campaigns,$c['address'])['match']==='sender','known supplier selected without Re');
     check(procurementMatch($headers,10,$campaigns,$c['address'])===null,'old inbox mail excluded');
     check(procurementMatch(['from'=>'other@example.org','subject'=>'Re: Посторонняя тема'],11,$campaigns,$c['address'])===null,'unrelated Re excluded');
-    $reply=['from'=>'other@example.org','subject'=>'Re: '.$campaigns[$id]['subject']];
-    check(procurementMatch($reply,11,$campaigns,$c['address'])['match']==='subject','matching Re subject accepted from new address');
+    $reply=['from'=>$suppliers[0],'subject'=>'Re: '.$campaigns[$id]['subject']];
+    check(procurementMatch($reply,11,$campaigns,$c['address'])['match']==='subject','matching Re subject accepted from known supplier');
+    $reply['from']='other@example.org';
     $reply['subject']='Other';$reply['in-reply-to']=$r['deliveries'][0]['message_id'];
+    $sameSubject=$campaigns[$id];
+    $sameSubject['deliveries'][0]['message_id']='<newer@example.org>';
+    $sameSubject['messages']=[];
+    $ambiguousCampaigns=$campaigns+['newer'=>$sameSubject];
+    $threadReply=['from'=>$suppliers[0],'subject'=>'Re: '.$campaigns[$id]['subject'],'in-reply-to'=>$r['deliveries'][0]['message_id']];
+    check(procurementMatch($threadReply,11,$ambiguousCampaigns,$c['address'])['campaign']===$id,'original Message-ID takes priority over newer identical subject');
     check(procurementMatch($reply,11,$campaigns,$c['address'])['supplier']===$suppliers[0],'In-Reply-To maps changed sender to original supplier');
     $headers['auto-submitted']='auto-replied';
     check(procurementMatch($headers,11,$campaigns,$c['address'])===null,'automatic responder excluded');unset($headers['auto-submitted']);

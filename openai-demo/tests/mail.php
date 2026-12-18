@@ -59,3 +59,26 @@ test($r['deliveries'][0]['status']==='failed'&&str_contains($r['deliveries'][0][
 $diagnostic=smtpErrorText(new RuntimeException('secret-test-only '.base64_encode('secret-test-only')),$testConfig);
 test(!str_contains($diagnostic,'secret-test-only')&&!str_contains($diagnostic,base64_encode('secret-test-only')),'SMTP diagnostic redacts password');
 foreach(glob($dir.'/*.json') as $path)unlink($path);rmdir($dir);
+
+$dir=dirname(__DIR__,2).'/.runtime/sent-copy-test-'.bin2hex(random_bytes(6));
+$token=bin2hex(random_bytes(24));$sendCount=0;$savedCopies=[];
+$transport=function($config,$address,$subject,$body,&$mime)use(&$sendCount){
+    $sendCount++;
+    $id='<'.$sendCount.'@example.org>';
+    $mime="To: $address\r\nMessage-ID: $id\r\nSubject: $subject\r\n\r\n$body";
+    return $id;
+};
+$append=function($config,$mime,$id)use(&$savedCopies){
+    $savedCopies[$id]=$mime;
+    if($id==='<2@example.org>')throw new RuntimeException('IMAP APPEND failed');
+};
+try{
+    $r=outgoingSend($testConfig,['a@example.org','b@example.org'],'Copy test','Body',$token,$transport,$dir,$append);
+    test($r['deliveries'][0]['sent_copy_status']==='saved'&&$r['deliveries'][0]['status']==='sent','successful SMTP message archived');
+    test($r['deliveries'][1]['sent_copy_status']==='error'&&$r['deliveries'][1]['status']==='sent','archive failure does not invalidate SMTP success');
+    test(str_contains($savedCopies['<1@example.org>'],'To: a@example.org')&&!str_contains($savedCopies['<1@example.org>'],'b@example.org'),'archive preserves individual recipient and MIME');
+    outgoingSend($testConfig,['a@example.org','b@example.org'],'Copy test','Body',$token,$transport,$dir,$append);
+    test($sendCount===2&&count($savedCopies)===2,'repeated submission neither resends nor appends duplicates');
+}finally{
+    foreach(glob($dir.'/*.json') as $path)unlink($path);rmdir($dir);
+}

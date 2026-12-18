@@ -94,6 +94,24 @@ function procurementSuppliers():array {
     if(count($addresses)>20)throw new RuntimeException('В прототипе поддерживается до 20 поставщиков в suppliers.txt.');
     return array_values($addresses);
 }
+function supplierDirectory(array $c):array {
+    $records=[];
+    foreach(procurementSuppliers() as $email){
+        $records[strtolower($email)]=['id'=>hash('sha256',strtolower($email)),'email'=>$email,'company'=>'','description'=>''];
+    }
+    foreach(procurementRead(procurementPath($c).'/suppliers.json') as $record)$records[strtolower($record['email'])]=$record;
+    return array_values($records);
+}
+function supplierSave(array $c,string $email,string $company,string $description):array {
+    $email=strtolower(trim($email));
+    if(!filter_var($email,FILTER_VALIDATE_EMAIL)||strlen($company)>500||strlen($description)>4000)throw new RuntimeException('Проверьте адрес и описание поставщика.');
+    return procurementLock($c,static function(array &$state,callable $save,string $path)use($email,$company,$description):array{
+        $records=procurementRead($path.'/suppliers.json');
+        $record=['id'=>hash('sha256',$email),'email'=>$email,'company'=>trim($company),'description'=>trim($description)];
+        $records[$email]=$record;procurementWrite($path.'/suppliers.json',$records);
+        return ['supplier'=>$record];
+    });
+}
 function procurementPublic(array $state):array {
     $list=[];
     foreach(array_reverse($state['campaigns'],true) as $id=>$campaign){

@@ -16,25 +16,28 @@ $boot=['csrf'=>$_SESSION['csrf'],'connected'=>$connected,'address'=>$_SESSION['m
 <label>Пароль<input name="password" type="password" required autocomplete="current-password"></label>
 <button type="submit">Войти в почту</button></form>
 <div id="account" <?= $connected?'':'hidden' ?>><strong id="address"><?= htmlspecialchars($boot['address'],ENT_QUOTES,'UTF-8') ?></strong> <button id="logout" class="secondary" type="button">Выйти и отключить фоновую проверку</button></div>
-<p class="note">После входа фоновый обработчик проверяет почту каждый час, пока запущен проект, даже при закрытой вкладке. Для этого данные входа сохраняются в зашифрованном виде на этом компьютере. Выход отключает подключение и удаляет сохранённый пароль. После 30 минут бездействия для работы с сайтом понадобится войти снова.</p>
+<p class="note">После входа фоновый обработчик проверяет почту каждые 10 минут, даже при закрытой вкладке. Данные входа сохраняются в зашифрованном виде. Выход отключает подключение и удаляет сохранённый пароль.</p>
 <p id="worker-status" class="note" role="status"></p><div id="login-error" class="error" hidden role="alert"></div></section>
 <div id="workspace" <?= $connected?'':'hidden' ?>><div class="grid">
-<section class="card"><h2><span class="step">2</span> Что необходимо купить</h2>
+<section class="card"><h2><span class="step">2</span> Формирование письма</h2>
 <form id="compose-form"><label for="brief">Тезисы для ИИ</label>
 <textarea id="brief" required maxlength="8000" placeholder="Нужен 1 УЗИ-аппарат с двумя датчиками и 3 монитора пациента. Поставка в Воронеж. Укажите важные характеристики, сроки, бюджет и предпочтения по оплате, если они известны."></textarea>
-<button type="submit">Сформировать письмо</button><p class="note">ИИ подготовит запрос коммерческого предложения. Перед отправкой проверьте товары, количества и условия.</p></form><div id="compose-error" class="error" hidden role="alert"></div></section>
-<section class="card"><h2><span class="step">3</span> Письмо и поставщики</h2>
-<p id="draft-empty" class="muted">Сначала опишите закупку и сформируйте письмо.</p>
-<form id="send-form" hidden><label>Тема<input id="subject" required maxlength="250"></label>
-<label>Текст письма<textarea id="body" required maxlength="12000"></textarea></label>
-<fieldset><legend>Выберите поставщиков</legend><div id="suppliers"></div></fieldset>
-<p class="note">Список загружается из suppliers.txt. Каждому выбранному поставщику уходит отдельное письмо. В тему добавляется номер запроса для сбора ответов.</p>
-<button type="submit">Отправить выбранным поставщикам</button></form><div id="send-status" role="status"></div><div id="send-error" class="error" hidden role="alert"></div></section></div>
-<section class="card results"><div class="row"><h2><span class="step">4</span> Ответы и лучшие предложения</h2>
+<button type="submit">Сформировать письмо</button><p class="note">ИИ подготовит запрос коммерческого предложения. Перед отправкой проверьте товары, количества и условия.</p></form><div id="compose-error" class="error" hidden role="alert"></div>
+<div id="letter-editor"><label>Тема<input id="subject" required maxlength="250" placeholder="Запрос коммерческого предложения"></label>
+<label>Текст письма<textarea id="body" required maxlength="12000" placeholder="Введите письмо вручную или сформируйте его с помощью ИИ"></textarea></label></div></section>
+<section class="card"><h2><span class="step">3</span> Выбор поставщиков</h2>
+<form id="supplier-form"><label>Электронная почта<input name="email" type="email" required></label>
+<label>Компания<input name="company" maxlength="160"></label>
+<label>Описание<input name="description" maxlength="1000"></label>
+<button type="submit" class="secondary">Сохранить и выбрать</button></form>
+<details class="supplier-picker"><summary id="supplier-count">Выбрать из справочника</summary><div id="suppliers"></div></details>
+<details><summary>Найти поставщиков (в перспективе)</summary><label>Каких поставщиков искать<textarea id="search-brief" placeholder="Например, поставщики аппаратов УЗИ в России"></textarea></label><button disabled type="button">Найти поставщиков</button><p class="note">Интернет-поиск будет подключён позднее. Результат: компания, почта, описание.</p></details>
+<form id="send-form"><button id="send-selected" type="submit" disabled>Отправить выбранным поставщикам</button></form>
+<div id="send-status" role="status"></div><div id="send-error" class="error" hidden role="alert"></div></section></div><section class="card results"><div class="row"><h2><span class="step">4</span> Ответы и лучшие предложения</h2>
 <div><button id="refresh" type="button">Обновить ответы и анализ</button><button id="retry" type="button" class="secondary" hidden>Повторить анализ с ошибками</button></div></div>
 <p id="refresh-status" class="note" role="status">Ответов поставщиков ещё нет.</p><p id="check-time" class="note"></p>
 <div id="refresh-error" class="error" hidden role="alert"></div>
-<label>Запрос закупки<select id="campaign-select"><option value="">Запросов пока нет</option></select></label><div id="campaign-result" aria-live="polite"></div></section>
+<p id="sent-status" class="note"></p><label>Запрос закупки<select id="campaign-select"><option value="">Запросов пока нет</option></select></label><div id="campaign-result" aria-live="polite"></div></section>
 <details class="card"><summary>Отдельный анализ текста письма</summary>
 <form id="manual-form"><label>Текст предложения<textarea id="manual-letter" required maxlength="12000"></textarea></label><button type="submit">Проанализировать текст</button></form>
 <div id="manual-result"></div><div id="manual-error" class="error" hidden role="alert"></div></details></div>

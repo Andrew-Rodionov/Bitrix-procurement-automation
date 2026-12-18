@@ -13,20 +13,41 @@ try{
     $action=$_POST['action']??'';
     if($action==='status'){
         $state=procurementRead(procurementPath($c).'/state.json',['campaigns'=>[],'last_check'=>null,'next_check'=>null,'check_error'=>null]);
-        $data=procurementPublic($state);$data['suppliers']=procurementSuppliers();
+        $data=procurementPublic($state);$data['suppliers']=supplierDirectory($c);
         $data['worker_running']=procurementWorkerRunning();
         $data['background_enabled']=is_file(procurementPath($c).'/auth.json');
         reply(['result'=>$data]);
+    }
+    if($action==='supplier_save'){
+        foreach(['email','company','description'] as $field)if(!is_string($_POST[$field]??null))reply(['error'=>'Проверьте данные поставщика.'],400);
+        reply(['result'=>supplierSave($c,$_POST['email'],$_POST['company'],$_POST['description'])]);
+    }
+    if($action==='sent_list')reply(['result'=>sentMailList($c)]);
+    if($action==='sent_import'){
+        if(!is_string($_POST['uid']??null)||!is_string($_POST['message_id']??null))reply(['error'=>'Выберите отправленное письмо.'],400);
+        reply(['result'=>sentMailImport($c,$_POST['uid'],$_POST['message_id'])]);
+    }
+    if($action==='sent_replies'){
+        if(!is_string($_POST['id']??null))reply(['error'=>'Выберите запрос.'],400);
+        reply(['result'=>sentMailReplies($c,$_POST['id'])]);
     }
     if($action==='compose'){
         if(!is_string($_POST['brief']??null))reply(['error'=>'Введите тезисы закупки.'],400);
         reply(['result'=>procurementDraft($c,trim($_POST['brief']))]);
     }
+    if($action==='manual_draft'){
+        foreach(['subject','body'] as $field)if(!is_string($_POST[$field]??null))reply(['error'=>'Заполните письмо.'],400);
+        $subject=trim($_POST['subject']);$body=trim($_POST['body']);
+        if($subject===''||strlen($subject)>400||preg_match('/[\r\n]/',$subject)||$body===''||strlen($body)>24000)reply(['error'=>'Проверьте тему и текст письма.'],400);
+        reply(['result'=>procurementDraft($c,mb_strcut($body,0,16000,'UTF-8'),static fn()=>['result'=>['subject'=>$subject,'body'=>$body]])]);
+    }
     if($action==='send'){
         foreach(['id','suppliers','subject','body'] as $key)if(!is_string($_POST[$key]??null))reply(['error'=>'Заполните письмо и выберите поставщиков.'],400);
         $suppliers=json_decode($_POST['suppliers'],true);
         if(!is_array($suppliers)||!array_is_list($suppliers)||array_filter($suppliers,static fn($s)=>!is_string($s)))reply(['error'=>'Некорректный список поставщиков.'],400);
-        reply(['result'=>procurementSend($c,$_POST['id'],$suppliers,$_POST['subject'],$_POST['body'])]);
+        $result=procurementSend($c,$_POST['id'],$suppliers,$_POST['subject'],$_POST['body']);
+        $result['id']=$_POST['id'];
+        reply(['result'=>$result]);
     }
     if($action==='refresh')reply(['result'=>procurementScan($c)]);
     if($action==='process')reply(['result'=>procurementProcess($c)]);

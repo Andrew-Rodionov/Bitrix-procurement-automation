@@ -18,7 +18,8 @@ do{
             $state=procurementRead(dirname($authPath).'/state.json',['campaigns'=>[]]);
             $active=array_filter($state['campaigns'],static fn($campaign)=>$campaign['status']!=='draft');
             if(!$active)continue;
-            if(($state['next_check']??0)<=time())procurementScan($c);
+            $nextCheck=min($state['next_check']??0,($state['last_check']??0)+600);
+            if($nextCheck<=time())procurementScan($c);
             if(is_file($authPath))procurementProcess($c);
         }catch(Throwable $e){
             // Credentials, letter text and raw provider messages are never written to the worker log.

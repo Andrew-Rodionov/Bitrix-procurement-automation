@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/mail-mime.php';
+require_once __DIR__.'/sent-mail.php';
 require_once dirname(__DIR__).'/lib/PHPMailer/src/Exception.php';
 require_once dirname(__DIR__).'/lib/PHPMailer/src/PHPMailer.php';
 require_once dirname(__DIR__).'/lib/PHPMailer/src/SMTP.php';
@@ -38,7 +39,7 @@ function imapRequest(array $c,string $suffix='',?string $command=null,$handle=nu
     $ch=$handle??curl_init();
     curl_reset($ch);
     $body='';
-    $options=[CURLOPT_URL=>'imaps://'.$c['imap'].':'.$c['imap_port'].'/INBOX'.$suffix,
+    $options=[CURLOPT_URL=>'imaps://'.$c['imap'].':'.$c['imap_port'].'/'.rawurlencode($c['request_folder']??'INBOX').$suffix,
         CURLOPT_USERNAME=>$c['username'],CURLOPT_PASSWORD=>$c['password'],
         CURLOPT_LOGIN_OPTIONS=>'AUTH=LOGIN',
         CURLOPT_CONNECTTIMEOUT=>10,CURLOPT_TIMEOUT=>35,CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_SSL_VERIFYHOST=>2,
@@ -128,11 +129,12 @@ function smtpCheck(array $c):array {
     }catch(Throwable $e){throw new RuntimeException('Ошибка подключения или входа SMTP: '.smtpErrorText($e,$c));}
     finally{$mailer->smtpClose();}
 }
-function smtpDeliver(array $c,string $recipient,string $subject,string $body):string {
+function smtpDeliver(array $c,string $recipient,string $subject,string $body,?string &$mime=null):string {
     $mailer=smtpClient($c);
     try{
         $mailer->addAddress($recipient);$mailer->Subject=$subject;$mailer->Body=$body;
         if(!$mailer->preSend())throw new RuntimeException($mailer->ErrorInfo?:'Не удалось подготовить письмо.');
+        $mime=$mailer->getSentMIMEMessage();
         if(!$mailer->smtpConnect())throw new RuntimeException($mailer->ErrorInfo?:'Не удалось подключиться к SMTP.');
     }catch(Throwable $e){
         $mailer->smtpClose();
@@ -149,7 +151,7 @@ function smtpDeliver(array $c,string $recipient,string $subject,string $body):st
     }finally{$mailer->smtpClose();}
 }
 
-function outgoingSend(array $c,array $recipients,string $subject,string $body,string $token,?callable $deliver=null,?string $directory=null):array {
+function outgoingSend(array $c,array $recipients,string $subject,string $body,string $token,?callable $deliver=null,?string $directory=null,?callable $append=null):array {
     if(!preg_match('/^[a-f0-9]{48}$/',$token))throw new RuntimeException('Недействительный идентификатор отправки.');
     $directory??=dirname(__DIR__,2).'/.runtime/mail';
     if(!is_dir($directory)&&!mkdir($directory,0700,true))throw new RuntimeException('Не удалось открыть журнал отправки.');
@@ -169,14 +171,25 @@ function outgoingSend(array $c,array $recipients,string $subject,string $body,st
         $deliver??='smtpDeliver';
         foreach($recipients as $index=>$address){
             $record['deliveries'][$index]['status']='unknown';$save();
+            $mime=null;
             try{
-                $record['deliveries'][$index]['message_id']=$deliver($c,$address,$subject,$body);
+                $record['deliveries'][$index]['message_id']=$deliver($c,$address,$subject,$body,$mime);
                 $record['deliveries'][$index]['status']='sent';
             }catch(Throwable $e){
                 $record['deliveries'][$index]['status']=$e instanceof MailDeliveryException?$e->deliveryStatus:'unknown';
                 $record['deliveries'][$index]['error']=$e instanceof MailDeliveryException?$e->getMessage():'Внутренний сбой отправки. Подтверждение от SMTP не получено.';
             }
             $save();
+            if($record['deliveries'][$index]['status']==='sent'&&$mime!==null){
+                try{
+                    ($append??'sentMailAppend')($c,$mime,$record['deliveries'][$index]['message_id']);
+                    $record['deliveries'][$index]['sent_copy_status']='saved';
+                }catch(Throwable $e){
+                    $record['deliveries'][$index]['sent_copy_status']='error';
+                    $record['deliveries'][$index]['sent_copy_error']=$e instanceof RuntimeException?$e->getMessage():'Не удалось сохранить копию в почте.';
+                }
+                $save();
+            }
         }
         return ['deliveries'=>$record['deliveries'],'repeated'=>false];
     }finally{flock($f,LOCK_UN);fclose($f);}

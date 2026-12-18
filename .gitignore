@@ -7,3 +7,5 @@ deals*.json
 
 .runtime/
 .vscode/
+
+tmp/

@@ -3,6 +3,7 @@ declare(strict_types=1);
 require_once __DIR__.'/mail.php';
 require_once __DIR__.'/procurement-store.php';
 require_once __DIR__.'/ai-tasks.php';
+require_once __DIR__.'/sent-mail.php';
 
 function procurementSnapshot(array $c,$ch,?callable $request=null):array {
     $raw=($request??'imapRequest')($c,'','STATUS INBOX (UIDVALIDITY UIDNEXT)',$ch);
@@ -25,9 +26,26 @@ function procurementMatch(array $headers,int $uid,array $campaigns,string $own):
     $subject=mailDecodeHeader($headers['subject']??'');
     $references=($headers['in-reply-to']??'').' '.($headers['references']??'');
     preg_match_all('/<[^<>\s]+>/',$references,$matches);$refs=$matches[0];
+    // Resolve explicit thread references before considering similar subjects.
+    foreach(array_reverse($campaigns,true) as $id=>$campaign){
+        if($campaign['status']==='draft'||$uid<=($campaign['uid_min']??0))continue;
+        if(!empty($campaign['sent_message_id'])&&in_array($campaign['sent_message_id'],$refs,true))return ['campaign'=>$id,'supplier'=>$sender,'match'=>'thread'];
+        foreach($campaign['deliveries'] as $delivery)
+            if(in_array($delivery['status'],['sent','unknown'],true)&&!empty($delivery['message_id'])&&in_array($delivery['message_id'],$refs,true))return ['campaign'=>$id,'supplier'=>$delivery['address'],'match'=>'thread'];
+        foreach($campaign['messages'] as $message)
+            if(!empty($message['message_id'])&&in_array($message['message_id'],$refs,true))return ['campaign'=>$id,'supplier'=>$message['supplier'],'match'=>'thread'];
+    }
     $weak=[];
     foreach(array_reverse($campaigns,true) as $id=>$campaign){
         if($campaign['status']==='draft'||$uid<=($campaign['uid_min']??0))continue;
+        if(!empty($campaign['external_sent'])){
+            if(strtotime($headers['date']??'')!==false&&strtotime($headers['date'])<$campaign['sent_at'])continue;
+            if(in_array($campaign['sent_message_id'],$refs,true))return ['campaign'=>$id,'supplier'=>$sender,'match'=>'thread'];
+            foreach($campaign['messages'] as $message)
+                if(!empty($message['message_id'])&&in_array($message['message_id'],$refs,true))return ['campaign'=>$id,'supplier'=>$message['supplier'],'match'=>'thread'];
+            if(in_array($sender,$campaign['suppliers'],true)&&procurementSubject($subject)===procurementSubject($campaign['subject'])&&preg_match('/^\s*(?:re|aw|ответ)\s*:/iu',$subject))return ['campaign'=>$id,'supplier'=>$sender,'match'=>'subject'];
+            continue;
+        }
         foreach($campaign['deliveries'] as $delivery){
             if(!in_array($delivery['status'],['sent','unknown'],true))continue;
             if(!empty($delivery['message_id'])&&in_array($delivery['message_id'],$refs,true))return ['campaign'=>$id,'supplier'=>$delivery['address'],'match'=>'thread'];
@@ -35,7 +53,7 @@ function procurementMatch(array $headers,int $uid,array $campaigns,string $own):
         foreach($campaign['messages'] as $message)
             if(!empty($message['message_id'])&&in_array($message['message_id'],$refs,true))return ['campaign'=>$id,'supplier'=>$message['supplier'],'match'=>'thread'];
         // A matching subject must be an actual reply, not just any unrelated Re:.
-        if(preg_match('/^\s*(?:re|aw|ответ)\s*(?:\[\d+\])?\s*:/iu',$subject)&&procurementSubject($subject)===procurementSubject($campaign['subject'])){
+        if(preg_match('/^\s*(?:re|aw|ответ)\s*(?:\[\d+\])?\s*:/iu',$subject)&&procurementSubject($subject)===procurementSubject($campaign['subject'])&&(str_contains($campaign['subject'],'[ЗКП-')||in_array($sender,array_map('strtolower',$campaign['suppliers']),true))){
             return ['campaign'=>$id,'supplier'=>$sender,'match'=>'subject'];
         }
         foreach($campaign['deliveries'] as $delivery)
@@ -57,9 +75,9 @@ function procurementDraft(array $c,string $brief,?callable $compose=null):array 
     });
 }
 function procurementSend(array $c,string $id,array $suppliers,string $subject,string $body,?callable $snapshot=null,?callable $send=null):array {
-    $allowed=array_map('strtolower',procurementSuppliers());
+    $allowed=array_map('strtolower',array_column(supplierDirectory($c),'email'));
     $suppliers=mailRecipients(implode(';',$suppliers));
-    foreach($suppliers as $supplier)if(!in_array(strtolower($supplier),$allowed,true))throw new RuntimeException('Выберите поставщиков из suppliers.txt.');
+    foreach($suppliers as $supplier)if(!in_array(strtolower($supplier),$allowed,true))throw new RuntimeException('Сначала сохраните поставщика в справочнике.');
     $subject=trim($subject);$body=trim($body);
     if($subject===''||strlen($subject)>400||preg_match('/[\r\n]/',$subject)||$body===''||strlen($body)>24000)throw new RuntimeException('Проверьте тему и текст письма: до 400 байт и 24 КБ соответственно.');
     return procurementLock($c,static function(array &$state,callable $save)use($c,$id,$suppliers,$subject,$body,$snapshot,$send):array{
@@ -71,7 +89,7 @@ function procurementSend(array $c,string $id,array $suppliers,string $subject,st
             $start=$snapshot($c);
             if($state['mailbox']!==$start['identity']){$state['mailbox']=$start['identity'];$state['cursor']=$start['last_uid'];}
             $campaign['uid_min']=$start['last_uid'];
-            $campaign['subject']=$subject.' [ЗКП-'.$id.']';$campaign['body']=$body;$campaign['suppliers']=$suppliers;
+            $campaign['subject']=trim(preg_replace('/\s*\[ЗКП-[a-f0-9]{16}\]/iu','',$subject));$campaign['body']=$body;$campaign['suppliers']=$suppliers;
             $campaign['send_token']=bin2hex(random_bytes(24));$campaign['sent_at']=time();$campaign['status']='sending';
             // Save intent before the first SMTP operation so interrupted submissions reuse the same journal.
             $campaign['deliveries']=array_map(static fn($address)=>['address'=>$address,'status'=>'unknown','message_id'=>null],$suppliers);
@@ -86,7 +104,7 @@ function procurementScan(array $c,?callable $request=null):array {
     $request??='imapRequest';
     return procurementLock($c,static function(array &$state,callable $save)use($c,$request):array{
         $active=array_filter($state['campaigns'],static fn($campaign)=>$campaign['status']!=='draft');
-        if(!$active){$state['last_check']=time();$state['next_check']=time()+3600;$save();return ['found'=>0,'message'=>'Сначала отправьте запрос поставщикам.'];}
+        if(!$active){$state['last_check']=time();$state['next_check']=time()+600;$save();return ['found'=>0,'message'=>'Сначала отправьте запрос поставщикам.'];}
         $ch=curl_init();$found=0;
         try{
             $snapshot=procurementSnapshot($c,$ch,$request);
@@ -126,9 +144,9 @@ function procurementScan(array $c,?callable $request=null):array {
                 }
                 $state['cursor']=$uid;$save();
             }
-            $state['check_error']=null;$state['last_check']=time();$state['next_check']=time()+(count($uids)>count($batch)?30:3600);
+            $state['check_error']=null;$state['last_check']=time();$state['next_check']=time()+(count($uids)>count($batch)?30:600);
             $save();return ['found'=>$found,'more'=>count($uids)>count($batch),'message'=>$found?'Новые письма загружены. ИИ выполняет анализ.':'Новых ответов поставщиков нет.'];
-        }catch(Throwable $e){$state['check_error']=$e instanceof RuntimeException?$e->getMessage():'Ошибка проверки почты.';$state['next_check']=time()+3600;$save();throw $e;}
+        }catch(Throwable $e){$state['check_error']=$e instanceof RuntimeException?$e->getMessage():'Ошибка проверки почты.';$state['next_check']=time()+600;$save();throw $e;}
         finally{curl_close($ch);}
     });
 }
@@ -151,7 +169,13 @@ function procurementProcess(array $c,?callable $analyze=null,?callable $rank=nul
         unset($campaign);
         foreach($state['campaigns'] as &$campaign){
             if(!$campaign['ranking_dirty']||($campaign['ranking_next']??0)>time())continue;
-            try{$campaign['ranking']=($rank??'rankProcurement')($campaign);$campaign['ranking_error']=null;$campaign['ranking_dirty']=false;}
+            try{
+                $analyzed=array_filter($campaign['messages'],static fn($m)=>$m['status']==='analyzed'&&!empty($m['analysis']['result']['items']));
+                $distinct=array_unique(array_map(static fn($m)=>strtolower($m['supplier']),$analyzed));
+                if(count($distinct)<2&&$rank===null)$campaign['ranking']=null;
+                else $campaign['ranking']=($rank??'rankProcurement')($campaign);
+                $campaign['ranking_error']=null;$campaign['ranking_dirty']=false;
+            }
             catch(Throwable $e){$campaign['ranking_error']=$e instanceof RuntimeException?$e->getMessage():'Ошибка сравнения.';$campaign['ranking_next']=time()+3600;}
             $save();return ['worked'=>true];
         }
