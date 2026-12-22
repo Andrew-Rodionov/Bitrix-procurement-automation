@@ -213,19 +213,26 @@ async function loadSent(){
     try{const result=await api('sent_list');sentMessages=result.messages;$('#sent-status').textContent='Папка '+result.folder+' · писем '+sentMessages.length;await loadStatus();}
     catch(e){$('#sent-status').textContent=e.message;}finally{sentLoading=false;}
 }
+async function restoreSentBatch(campaign){
+    const message=sentMessages.find(m=>m.message_id===campaign.sent_message_id);
+    if(!message)return;
+    const result=await api('sent_import',{uid:message.uid,message_id:message.message_id});
+    if(result.id)activeId=result.id;
+}
 async function loadStatus(){
     if(!connected||shuttingDown)return;const data=await api('status');if(!connected||shuttingDown)return;state=data;suppliersView(data.suppliers);
     $('#worker-status').textContent=data.background_enabled?(data.worker_running?'Фоновая проверка включена · каждые 10 минут.':'Фоновый обработчик не запущен. Перезапустите проект через start.ps1; открытая страница также проверяет почту по расписанию.'):'Для включения фоновой проверки выйдите из почты и войдите снова.';
     const select=$('#campaign-select');select.replaceChildren();
     const sent=data.campaigns.filter(c=>c.status!=='draft');
     node('option','Выберите отправленное письмо',select).value='';
-    const listed=new Set();
+    const listed=new Set();const listedBatches=new Set();
     for(const message of sentMessages){
         const existing=sent.find(c=>c.sent_message_id===message.message_id||c.deliveries.some(d=>d.message_id===message.message_id)||(c.subject===message.subject&&c.subject.includes('[ЗКП-')));
         if(existing){
             if(!listed.has(existing.id))node('option',cleanSubject(message.subject),select).value=existing.id;
             listed.add(existing.id);
-        }else node('option',cleanSubject(message.subject)+' · '+message.date,select).value='mail:'+message.uid;
+        }else if(!message.batch||!listedBatches.has(message.batch))node('option',cleanSubject(message.subject)+' · '+message.date,select).value='mail:'+message.uid;
+        if(message.batch)listedBatches.add(message.batch);
     }
     for(const campaign of sent)if(!listed.has(campaign.id))node('option',cleanSubject(campaign.subject)+' (локальная история)',select).value=campaign.id;
     if(!sent.some(c=>c.id===activeId))activeId=sent[0]?.id||'';
@@ -244,7 +251,7 @@ $('#campaign-select').onchange=async()=>{
             const message=sentMessages.find(m=>'mail:'+m.uid===value);
             const result=await api('sent_import',{uid:message.uid,message_id:message.message_id});activeId=result.id;
             await loadStatus();await api('sent_replies',{id:activeId});await loadStatus();await drain();
-        }else{activeId=value;const current=state?.campaigns.find(c=>c.id===activeId);renderCampaign(current);$('#refresh-status').textContent=current?.messages.length?'Ответы по выбранной закупке: '+current.messages.length:'Ответов по выбранной закупке ещё нет.';}
+        }else{activeId=value;let current=state?.campaigns.find(c=>c.id===activeId);if(current?.external_sent){await restoreSentBatch(current);await api('sent_replies',{id:activeId});await loadStatus();await drain();current=state?.campaigns.find(c=>c.id===activeId);}renderCampaign(current);$('#refresh-status').textContent=current?.messages.length?'Ответы по выбранной закупке: '+current.messages.length:'Ответов по выбранной закупке ещё нет.';}
     }catch(e){showError('#refresh-error',e);}
 };
 $('#compose-form').onsubmit=async event=>{
@@ -285,7 +292,7 @@ async function drain(){
 }
 async function refresh(){
     if(busy||processing||!connected)return;busy=true;$('#refresh').disabled=true;showError('#refresh-error',null);$('#refresh-status').textContent='Проверяем новые письма…';
-    try{await loadSent();await api('refresh');if(state?.campaigns.find(c=>c.id===activeId)?.external_sent)await api('sent_replies',{id:activeId});await loadStatus();await drain();}
+    try{await loadSent();await api('refresh');const current=state?.campaigns.find(c=>c.id===activeId);if(current?.external_sent){await restoreSentBatch(current);await api('sent_replies',{id:activeId});}await loadStatus();await drain();}
     catch(e){showError('#refresh-error',e);}finally{busy=false;$('#refresh').disabled=false;}
 }
 $('#refresh').onclick=refresh;

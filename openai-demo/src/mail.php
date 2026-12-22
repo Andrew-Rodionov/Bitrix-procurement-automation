@@ -34,7 +34,7 @@ function mailAuthenticate(array $auth,?callable $verify=null):void {
     $verify($config);
 }
 
-function mailCa():string {return setting('MAIL_CA_BUNDLE',ini_get('curl.cainfo')?:'');}
+function mailCa():string {return projectFile(setting('MAIL_CA_BUNDLE',ini_get('curl.cainfo')?:''));}
 function imapRequest(array $c,string $suffix='',?string $command=null,$handle=null):string {
     $ch=$handle??curl_init();
     curl_reset($ch);
@@ -133,6 +133,7 @@ function smtpDeliver(array $c,string $recipient,string $subject,string $body,?st
     $mailer=smtpClient($c);
     try{
         $mailer->addAddress($recipient);$mailer->Subject=$subject;$mailer->Body=$body;
+        if(isset($c['procurement_batch']))$mailer->addCustomHeader('X-Procurement-ID',$c['procurement_batch']);
         if(!$mailer->preSend())throw new RuntimeException($mailer->ErrorInfo?:'Не удалось подготовить письмо.');
         $mime=$mailer->getSentMIMEMessage();
         if(!$mailer->smtpConnect())throw new RuntimeException($mailer->ErrorInfo?:'Не удалось подключиться к SMTP.');
@@ -169,6 +170,7 @@ function outgoingSend(array $c,array $recipients,string $subject,string $body,st
             rewind($f);ftruncate($f,0);fwrite($f,json_encode($record,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR));fflush($f);
         };
         $deliver??='smtpDeliver';
+        $c['procurement_batch']=hash('sha256',$token);
         foreach($recipients as $index=>$address){
             $record['deliveries'][$index]['status']='unknown';$save();
             $mime=null;

@@ -9,6 +9,11 @@ function setting(string $name, string $default = ''): string {
   if(trim($k)===$name) return trim(trim($v),"\"'")?:$default;
  } return $default;
 }
+function projectFile(string $path): string {
+    if ($path === '') return '';
+    if (preg_match('~^(?:[A-Za-z]:|[/\\\\])~', $path)) return $path;
+    return dirname(__DIR__,2).'/'.$path;
+}
 function sessionInit(): void {
  $path=dirname(__DIR__,2).'/.runtime/sessions';
  if(!is_dir($path)&&!mkdir($path,0700,true))throw new RuntimeException('Не удалось создать закрытое хранилище сессий.');

@@ -11,5 +11,3 @@ deals*.json
 tmp/
 
 bitrx-portable.zip
-
-/article_plan_build.py

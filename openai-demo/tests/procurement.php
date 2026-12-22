@@ -112,6 +112,38 @@ try{
     $comparison['messages'][$messageId]['attachments']=['old.png','offer.pdf'];
     $visible=procurementPublic(['campaigns'=>['test'=>$comparison],'last_check'=>null,'next_check'=>null,'check_error'=>null]);
     check($visible['campaigns'][0]['messages'][0]['attachments']===['offer.pdf'],'already saved images excluded from public status');
+    $oldDate='Mon, 19 Oct 2026 14:24:56 +0300';
+    $letters=[];
+    foreach(['1','2','3'] as $uid)$letters[$uid]=['subject'=>'Portable batch test','date'=>$oldDate,'message_id'=>'<portable-'.$uid.'@example.org>','batch'=>'','body'=>$uid==='3'?'Different request':'Request text','recipients'=>['supplier'.$uid.'@example.org']];
+    $list=static fn()=>['messages'=>array_map(static fn($uid)=>['uid'=>(string)$uid]+$letters[$uid],array_keys($letters))];
+    $import=sentMailImport($c,'1',$letters['1']['message_id'],static fn($uid)=>$letters[$uid],$list);
+    $restored=procurementRead($path.'/state.json')['campaigns'][$import['id']];
+    check(count($restored['deliveries'])===2,'portable import restores all recipients of identical sent batch and excludes different text');
+    $reply=['from'=>'supplier2@example.org','subject'=>'Re: Portable batch test','in-reply-to'=>$letters['2']['message_id']];
+    check(procurementMatch($reply,100,[$import['id']=>$restored],$c['address'])['supplier']==='supplier2@example.org','restored batch matches reply to second individual message');
+    check(sentMailImport($c,'2',$letters['2']['message_id'],static fn($uid)=>$letters[$uid],$list)['id']===$import['id'],'other sent copy restores the same campaign');
+    $clean=['address'=>'portable-'.bin2hex(random_bytes(6)).'@example.invalid','imap'=>'test.invalid'];
+    $cleanPath=procurementPath($clean);
+    try{
+        check(!is_file($cleanPath.'/state.json'),'portable starts with no local history');
+        $import=sentMailImport($clean,'1',$letters['1']['message_id'],static fn($uid)=>$letters[$uid],$list);
+        $inbox=[];
+        foreach([11=>1,12=>2,13=>2,14=>3] as $uid=>$supplier){
+            $inbox[$uid]="From: supplier$supplier@example.org\r\nSubject: Re: Portable batch test\r\nDate: $oldDate\r\nMessage-ID: <reply-$uid@example.org>\r\nIn-Reply-To: <portable-$supplier@example.org>\r\n\r\nPrice $uid";
+        }
+        $request=static function($config,$suffix,$command,$handle)use($inbox):string{
+            if($command!==null)return '* SEARCH 14 13 12 11';
+            preg_match('/UID=(\d+)/',$suffix,$m);
+            $raw=$inbox[(int)$m[1]];
+            return str_contains($suffix,'SECTION=HEADER')?explode("\r\n\r\n",$raw,2)[0]:$raw;
+        };
+        $result=sentMailReplies($clean,$import['id'],$request);
+        check($result['found']===3,'clean portable downloads three replies from both selected suppliers and excludes unrelated request');
+        check(sentMailReplies($clean,$import['id'],$request)['found']===0,'repeat refresh does not duplicate restored replies');
+    }finally{
+        foreach(glob($cleanPath.'/*') as $file)if(is_file($file))unlink($file);
+        rmdir($cleanPath);
+    }
 }finally{
     foreach(glob($path.'/*') as $file)if(is_file($file))unlink($file);
     rmdir($path);

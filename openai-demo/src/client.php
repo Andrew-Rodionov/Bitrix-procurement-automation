@@ -41,7 +41,7 @@ function apiPostOnce(string $url, array $headers, string $body, string $stage): 
     if (PHP_OS_FAMILY === 'Windows' && defined('CURLSSLOPT_NATIVE_CA')) {
         $options[CURLOPT_SSL_OPTIONS] = CURLSSLOPT_NATIVE_CA;
     }
-    $ca = setting('API_CA_BUNDLE');
+    $ca = projectFile(setting('API_CA_BUNDLE'));
     if ($ca !== '') {
         if (!is_file($ca)) throw new RuntimeException('Не найден файл сертификатов API_CA_BUNDLE.');
         $options[CURLOPT_CAINFO] = $ca;

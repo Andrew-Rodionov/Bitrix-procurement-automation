@@ -27,7 +27,7 @@ function sentMailList(array $c):array {
         $messages=[];
         foreach(array_reverse($uids) as $uid){
             $h=mailHeaders(imapRequest($c,';UID='.$uid.';SECTION=HEADER',null,$ch));
-            $messages[]=['uid'=>$uid,'subject'=>mailDecodeHeader($h['subject']??'(без темы)'),'date'=>$h['date']??'','message_id'=>$h['message-id']??''];
+            $messages[]=['uid'=>$uid,'subject'=>mailDecodeHeader($h['subject']??'(без темы)'),'date'=>$h['date']??'','message_id'=>$h['message-id']??'','batch'=>$h['x-procurement-id']??''];
         }
         return ['folder'=>$c['request_folder'],'messages'=>$messages];
     }finally{curl_close($ch);}
@@ -60,47 +60,93 @@ function sentMailAppend(array $c,string $mime,string $messageId):void {
         if(curl_exec($ch)===false)throw new RuntimeException('Письмо отправлено, но IMAP не подтвердил сохранение копии (cURL '.curl_errno($ch).'). Проверьте папку «Отправленные» и права IMAP.');
     }finally{curl_close($ch);}
 }
-function sentMailImport(array $c,string $uid,string $expectedId):array {
-    if(!ctype_digit($uid)||$expectedId==='')throw new RuntimeException('Выберите письмо с идентификатором Message-ID.');
-    $sent=sentMailConfig($c);
-    $raw=imapRequest($sent,';UID='.$uid);
-    $message=mailMessage($raw);
-    $headers=mailHeaders(preg_split('/\r?\n\r?\n/',$raw,2)[0]);
+function sentMailRecipients(array $headers):array {
     preg_match_all('/[A-Z0-9.!#$%&\x27*+\/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i',($headers['to']??'').' '.($headers['cc']??''),$matches);
-    $recipients=array_values(array_unique(array_filter(array_map('strtolower',$matches[0]),static fn($email)=>filter_var($email,FILTER_VALIDATE_EMAIL))));
+    return array_values(array_unique(array_filter(array_map('strtolower',$matches[0]),static fn($email)=>filter_var($email,FILTER_VALIDATE_EMAIL))));
+}
+function sentMailBatchCandidate(array $selected,array $candidate):bool {
+    if($selected['batch']!==''||$candidate['batch']!=='')return $selected['batch']!==''&&$selected['batch']===$candidate['batch'];
+    $date=strtotime($selected['date']);$other=strtotime($candidate['date']);
+    return $date!==false&&$other!==false&&abs($date-$other)<=600&&$selected['subject']===$candidate['subject'];
+}
+function sentMailImport(array $c,string $uid,string $expectedId,?callable $read=null,?callable $list=null):array {
+    if(!ctype_digit($uid)||$expectedId==='')throw new RuntimeException('Выберите письмо с идентификатором Message-ID.');
+    $sent=$read===null?sentMailConfig($c):null;
+    $read??=static function(string $uid)use($sent):array{
+        $raw=imapRequest($sent,';UID='.$uid);
+        $message=mailMessage($raw);
+        $headers=mailHeaders(preg_split('/\r?\n\r?\n/',$raw,2)[0]);
+        return $message+['batch'=>$headers['x-procurement-id']??'','recipients'=>sentMailRecipients($headers)];
+    };
+    $message=$read($uid);
     if($message['message_id']!==$expectedId)throw new RuntimeException('Папка изменилась. Обновите список отправленных.');
-    return procurementLock($c,static function(array &$state,callable $save)use($message,$expectedId,$recipients):array{
+    $batch=[$message];
+    foreach(($list??'sentMailList')($c)['messages'] as $candidate){
+        if($candidate['uid']===$uid||$candidate['message_id']===''||!sentMailBatchCandidate($message,$candidate))continue;
+        $other=$read($candidate['uid']);
+        if($other['message_id']===$candidate['message_id']&&$other['body']===$message['body']&&$other['subject']===$message['subject'])$batch[]=$other;
+    }
+    $deliveries=[];$sentAt=strtotime($message['date'])?:time();
+    foreach($batch as $item){
+        $sentAt=min($sentAt,strtotime($item['date'])?:$sentAt);
+        foreach($item['recipients'] as $email)$deliveries[]=['address'=>$email,'status'=>'sent','message_id'=>$item['message_id']];
+    }
+    $ids=array_column($batch,'message_id');
+    return procurementLock($c,static function(array &$state,callable $save)use($message,$expectedId,$deliveries,$ids,$sentAt):array{
+        $existing=[];
         foreach($state['campaigns'] as $id=>$campaign){
-            if(($campaign['sent_message_id']??null)===$expectedId)return ['id'=>$id];
-            foreach($campaign['deliveries'] as $delivery)if(($delivery['message_id']??null)===$expectedId)return ['id'=>$id];
-            if($campaign['status']!=='draft'&&$campaign['subject']===$message['subject']&&str_contains($message['subject'],'[ЗКП-'.$id.']'))return ['id'=>$id];
+            $matches=in_array($campaign['sent_message_id']??null,$ids,true)||array_intersect($ids,array_column($campaign['deliveries'],'message_id'));
+            if(!$matches&&$campaign['status']!=='draft'&&$campaign['subject']===$message['subject']&&str_contains($message['subject'],'[ЗКП-'.$id.']'))$matches=true;
+            if(!$matches)continue;
+            if(empty($campaign['external_sent']))return ['id'=>$id];
+            $existing[]=$id;
         }
-        $id='sent-'.hash('sha256',$expectedId);
-        $state['campaigns'][$id]=[
+        $id=$existing[0]??'sent-'.hash('sha256',$expectedId);
+        $campaign=$state['campaigns'][$id]??[
             'brief'=>$message['body'],'subject'=>$message['subject'],'body'=>$message['body'],
-            'created_at'=>time(),'sent_at'=>strtotime($message['date'])?:time(),'status'=>'sent','suppliers'=>$recipients,
-            'deliveries'=>array_map(static fn($email)=>['address'=>$email,'status'=>'sent','message_id'=>$expectedId],$recipients),'messages'=>[],'external_sent'=>true,'sent_message_id'=>$expectedId,
+            'created_at'=>time(),'sent_at'=>$sentAt,'status'=>'sent','suppliers'=>[],
+            'deliveries'=>[],'messages'=>[],'external_sent'=>true,'sent_message_id'=>$expectedId,
             'uid_min'=>0,'ranking'=>null,'ranking_error'=>null,'ranking_dirty'=>false,'ranking_next'=>0
         ];
+        foreach(array_slice($existing,1) as $otherId){
+            $other=$state['campaigns'][$otherId];
+            $campaign['messages']+=$other['messages'];
+            $deliveries=array_merge($deliveries,$other['deliveries']);
+            unset($state['campaigns'][$otherId]);
+            $campaign['ranking_dirty']=true;$campaign['ranking_next']=0;
+        }
+        $unique=[];
+        foreach(array_merge($campaign['deliveries'],$deliveries) as $delivery)$unique[$delivery['address'].'|'.$delivery['message_id']]=$delivery;
+        $campaign['deliveries']=array_values($unique);
+        $campaign['suppliers']=array_values(array_unique(array_column($campaign['deliveries'],'address')));
+        $campaign['sent_at']=min($campaign['sent_at'],$sentAt);
+        $state['campaigns'][$id]=$campaign;
         $save();return ['id'=>$id];
     });
 }
-function sentMailReplies(array $c,string $id):array {
-    return procurementLock($c,static function(array &$state,callable $save)use($c,$id):array{
+function sentMailReplies(array $c,string $id,?callable $request=null):array {
+    $request??='imapRequest';
+    return procurementLock($c,static function(array &$state,callable $save)use($c,$id,$request):array{
         if(!isset($state['campaigns'][$id]))throw new RuntimeException('Запрос закупки не найден.');
         $campaign=&$state['campaigns'][$id];
         if(empty($campaign['external_sent']))return ['found'=>0];
         $ch=curl_init();$found=0;
         try{
-            $raw=imapRequest($c,'','UID SEARCH SINCE '.gmdate('d-M-Y',$campaign['sent_at']),$ch);
-            if(preg_match('/\* SEARCH([^\r\n]*)/',$raw,$m))foreach(preg_split('/\s+/',trim($m[1])) as $uid){
-                if(!ctype_digit($uid))continue;
-                $h=mailHeaders(imapRequest($c,';UID='.$uid.';SECTION=HEADER',null,$ch));
+            $raw=$request($c,'','UID SEARCH SINCE '.gmdate('d-M-Y',$campaign['sent_at']),$ch);
+            if(!preg_match('/\* SEARCH([^\r\n]*)/',$raw,$m))throw new RuntimeException('Не удалось получить список ответов.');
+            $uids=array_filter(preg_split('/\s+/',trim($m[1])), 'ctype_digit');
+            sort($uids,SORT_NUMERIC);
+            foreach($uids as $uid){
+                $h=mailHeaders($request($c,';UID='.$uid.';SECTION=HEADER',null,$ch));
                 $match=procurementMatch($h,(int)$uid,[$id=>$campaign],$c['address']);
                 if(!$match)continue;
                 $key=hash('sha256',($h['message-id']??'').'|'.$uid);
                 if(isset($campaign['messages'][$key]))continue;
-                $message=mailMessage(imapRequest($c,';UID='.$uid,null,$ch));
+                try{$message=mailMessage($request($c,';UID='.$uid,null,$ch));}
+                catch(RuntimeException $e){
+                    if(!str_contains($e->getMessage(),'5 МБ'))throw $e;
+                    $message=['subject'=>mailDecodeHeader($h['subject']??''),'from'=>mailDecodeHeader($h['from']??''),'date'=>$h['date']??'','message_id'=>$h['message-id']??'','body'=>'','attachments'=>['Письмо превышает 5 МБ']];
+                }
                 foreach($campaign['messages'] as $old)if($message['message_id']!==''&&$old['message_id']===$message['message_id'])continue 2;
                 $message+=['supplier'=>$match['supplier'],'match'=>$match['match'],'received_at'=>time(),'status'=>'pending','analysis'=>null,'analysis_error'=>null,'retry_at'=>0];
                 if(trim($message['body'])===''||strlen($message['body'])>24000){$message['status']='unsupported';$message['analysis_error']='Нет подходящего текста для анализа.';}
