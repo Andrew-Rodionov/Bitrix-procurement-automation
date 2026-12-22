@@ -9,3 +9,7 @@ deals*.json
 .vscode/
 
 tmp/
+
+bitrx-portable.zip
+
+/article_plan_build.py
